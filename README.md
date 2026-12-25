@@ -31,9 +31,9 @@ they mean.
 
 The human report lists bytes, hashes, file changes, metadata correlations, and
 deterministic signal matches, then stops. PackSift-authored labels avoid merge,
-review, hold, urgent, risk-score, and recommendation-style verdicts. Package
-names, file paths, registry metadata, and `--json` output still preserve source
-data exactly.
+review, hold, urgent, risk-score, and recommendation-style verdicts. The human
+report shows control, invisible, and text-direction characters from package data
+as `\u001b`-style escapes. `--json` output preserves source data exactly.
 
 The core tarball comparison is deterministic and offline after published npm
 artifacts are fetched. The `--advisories` sidecar is the explicit exception:

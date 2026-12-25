@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Header } from "tar";
 import { afterEach, describe, expect, it } from "vitest";
-import { analyze, formatHuman } from "../src/index.js";
+import { analyze, formatBatchHuman, formatHuman } from "../src/index.js";
 import { extractPackageTarball } from "../src/registry.js";
 import { PackageManifest, Report } from "../src/types.js";
 
@@ -150,6 +150,31 @@ describe("install-script references", () => {
     const report = await compare([manifest()], [manifest({ scripts: { postinstall: "node s.js" } }), ...files]);
     expect(signalIds(report)).toContain("install-path-network");
   }, 10_000);
+});
+
+describe("terminal control characters", () => {
+  const control = "\u001b[31m";
+
+  it("shows them escaped in the human report", async () => {
+    const report = await compare([manifest()], [
+      manifest({ scripts: { postinstall: `node added.js${control}` } }),
+      source("two\nlines.js", "1\n"),
+      source("rtl\u202egnp.js", "1\n")
+    ]);
+    const human = formatHuman(report, false);
+    expect(human).toContain("node added.js\\u001b[31m");
+    expect(human).toContain("two\\u000alines.js");
+    expect(human).toContain("rtl\\u202egnp.js");
+    const batch = formatBatchHuman({ analyzed: [{ name: "p", report }], skipped: [], errors: [{ name: "q", message: control }] }, { detail: true });
+    expect(`${human}${batch}`).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
+    expect(JSON.parse(JSON.stringify(report)).signals[0].details.postinstall.new).toContain(control);
+  });
+
+  it("escapes them in diffs but keeps tabs and line endings", async () => {
+    const rest = "// ordinary source\r\n".repeat(10);
+    const report = await compare([manifest(), source("a.js", `\told\r\n${rest}`)], [manifest(), source("a.js", `\tnew${control}\r\n${rest}`)], undefined, true);
+    expect(formatHuman(report, true)).toContain("+\tnew\\u001b[31m\r\n");
+  });
 });
 
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
