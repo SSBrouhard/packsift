@@ -301,7 +301,8 @@ Signals are deterministic tripwires:
 - Install-path network-capable code found in lifecycle commands or local GYP
   command-substitution/build-command targets, plus one-hop local
   `require`/`import`/`export ... from` references. References resolve as in
-  Node: a file, a name plus extension, then a folder's package main or index.
+  Node: a file, a name plus `.js`, `.json` or `.node`, then a folder's package
+  main or index. `.cjs` and `.mjs` are guessed only when that finds nothing.
   This is a text scan and a heuristic: it does not run code, so computed paths,
   interpreter options, and references more than one hop away are not followed.
 - New `bin` entries, and existing ones that point at another file.

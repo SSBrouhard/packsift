@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
@@ -203,6 +204,40 @@ describe("install-script file resolution", () => {
   it("prefers an exact file, then an extension, then a folder", async () => {
     expect(await run("node s.js", { "s.js": "require('./a')\n", "a.js": local, "a/index.js": NETWORK })).toEqual([]);
     expect(await run("node s.js", { "s.js": "require('./a/')\n", "a.js": local, "a/index.js": NETWORK })).toEqual(["s.js -> a/index.js"]);
+  });
+
+  const pkg = (main: string) => JSON.stringify({ main });
+  it.each<[string, string[], Record<string, string>?, string?, string?]>([
+    ["a folder beside a .js file", ["a.js", "a/index.js"]],
+    ["a folder beside a .json file", ["a.json", "a/index.js"]],
+    ["a folder beside a .node file", ["a.node", "a/index.js"]],
+    ["a folder beside a .cjs file", ["a.cjs", "a/index.js"]],
+    ["a folder beside a .mjs file", ["a.mjs", "a/index.js"]],
+    ["a folder beside .js, .json and .node files", ["a.js", "a.json", "a.node", "a/index.js"]],
+    ["a folder beside .json and .node files", ["a.json", "a.node", "a/index.js"]],
+    ["a folder with several index files", ["a/index.cjs", "a/index.mjs", "a/index.node", "a/index.json"]],
+    ["a folder with .cjs, .mjs and .node index files", ["a/index.cjs", "a/index.mjs", "a/index.node"]],
+    ["a main without its extension", ["a/m.cjs", "a/m.json", "a/index.js"], { "a/package.json": pkg("m") }],
+    ["a main that only matches a .cjs file", ["a/m.cjs", "a/index.js"], { "a/package.json": pkg("m") }],
+    ["a main folder beside a same-named file", ["a/m.js", "a/m/index.js"], { "a/package.json": pkg("m/") }],
+    ["a .cjs file named exactly", ["a.cjs", "a.js", "a.cjs.js"], {}, "./a.cjs"],
+    ["a .mjs file named exactly", ["a.mjs", "a.js", "a/index.js"], {}, "./a.mjs"],
+    ["the current folder beside a same-named file", ["a.js", "a/index.js"], {}, ".", "a/s.js"],
+    ["the parent folder beside a same-named file", ["a.js", "a/index.js"], {}, "..", "a/b/s.js"]
+  ])("picks the same file as Node for %s", async (_, names, extra = {}, ref = "./a", from = "s.js") => {
+    const files = { ...Object.fromEntries(names.map((name) => [name, NETWORK])), ...extra, [from]: `require('${ref}')\n` };
+    const dir = await realpath(await extract(await tempRoot(), "node", Object.entries(files).map(([name, body]) => source(name, body))));
+    const chosen = path.relative(dir, createRequire(path.join(dir, from)).resolve(ref));
+    expect(names).toContain(chosen);
+    expect(await run(`node ${from}`, files)).toEqual([`${from} -> ${chosen}`]);
+    if (from === "s.js") expect(await run(`node ${ref.slice(2)}`, files)).toEqual([chosen]);
+  });
+
+  it.each([
+    ["a file", "a.cjs"],
+    ["an index", "a/index.mjs"]
+  ])("still guesses at %s that Node would not add an extension for", async (_, name) => {
+    expect(await run("node a", { [name]: NETWORK })).toEqual([name]);
   });
 
   it.each([

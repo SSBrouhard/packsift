@@ -421,7 +421,8 @@ function directImportRefs(text: string, fromFile: string): string[] {
     for (const match of text.matchAll(pattern)) {
       if (!match[1].startsWith(".")) continue;
       const base = path.posix.dirname(fromFile);
-      const normalized = normalizeLocalRef(path.posix.join(base, match[1]));
+      // A reference that ends in a dot segment names a folder, never a file beside it.
+      const normalized = normalizeLocalRef(path.posix.join(base, match[1], /(?:^|\/)\.\.?$/.test(match[1]) ? "/" : ""));
       if (normalized) refs.add(normalized);
     }
   }
@@ -441,21 +442,18 @@ async function resolveLocalFiles(root: string, refs: string[]): Promise<string[]
   return [...new Set(files.filter((file) => file !== undefined))];
 }
 
-/** The one file Node would load for a reference: the file, the name plus an extension, then a folder's package main or index. */
+/** The one file Node would load for a reference. Only when there is none, a guess at names Node needs spelled out. */
 async function resolveLocalFile(root: string, ref: string): Promise<string | undefined> {
   const folder = path.posix.join(ref, "/");
-  const file = ref === folder || ref === "." ? undefined : await firstFile(root, SCRIPT_SUFFIXES.map((suffix) => `${ref}${suffix}`));
-  if (file) return file;
   // As in Node, a main leads to a file or an index, never to another package.json, so this cannot loop.
   const main = await folderMain(root, folder);
-  const candidates = main ? [...SCRIPT_SUFFIXES.map((suffix) => `${main}${suffix}`), ...indexFiles(main)] : [];
-  return firstFile(root, [...candidates, ...indexFiles(folder)]);
-}
-
-const SCRIPT_SUFFIXES = ["", ".js", ".cjs", ".mjs"];
-
-function indexFiles(folder: string): string[] {
-  return ["index.js", "index.cjs", "index.mjs"].map((name) => path.posix.join(folder, name));
+  const names = [...(ref === folder || ref === "." ? [] : [ref]), ...(main ? [main] : [])];
+  const lookup = (extensions: string[]) =>
+    firstFile(root, [
+      ...names.flatMap((name) => ["", ...extensions].map((extension) => `${name}${extension}`)),
+      ...[...(main ? [main] : []), folder].flatMap((name) => extensions.map((extension) => path.posix.join(name, `index${extension}`)))
+    ]);
+  return (await lookup([".js", ".json", ".node"])) ?? lookup([".cjs", ".mjs"]);
 }
 
 async function firstFile(root: string, candidates: string[]): Promise<string | undefined> {
@@ -470,7 +468,8 @@ async function folderMain(root: string, folder: string): Promise<string | undefi
   if (!(await fileExists(root, file))) return undefined;
   try {
     const { main } = parsePackageJson(await readText(root, file)) as { main?: unknown };
-    return typeof main === "string" && main ? normalizeLocalRef(path.posix.join(folder, main)) : undefined;
+    // Node ignores a trailing slash here, so `lib/` can mean lib.js.
+    return typeof main === "string" && main ? normalizeLocalRef(path.posix.join(folder, main))?.replace(/\/$/, "") : undefined;
   } catch {
     return undefined; // Node cannot load a folder with a broken package.json either; its index is still worth a look.
   }
