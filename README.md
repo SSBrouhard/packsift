@@ -211,7 +211,7 @@ The local package name and version come from the packed `package.json`.
 PackSift resolves the package's `latest` dist-tag from `--registry`. A missing
 published baseline is an error, and `--against none` is not supported.
 
-Both sides use the same `package/` prefix stripping, raw-byte hashing, file
+Both sides use the same root folder stripping, raw-byte hashing, file
 diff, and signal engine as published-to-published transitions. Registry
 integrity and shasum verification applies only to the published baseline.
 Publisher and maintainer change evidence is omitted because equivalent
@@ -219,7 +219,7 @@ registry metadata does not exist for the unpublished local side. `--json`,
 `--diff`, `--registry`, and `--keep` work as in transition mode.
 
 Inspect mode fetches one npm tarball through the same registry path as
-transition mode, strips the tarball `package/` prefix, hashes raw unpacked file
+transition mode, strips the tarball root folder, hashes raw unpacked file
 bytes, and runs the deterministic signal engine with no baseline. Every file in
 the tarball is treated as added. The report includes lifecycle scripts,
 install-path network indicators, native/GYP payload evidence, `bin` entries,
@@ -256,8 +256,11 @@ modules used by the CLI, but the package does not expose a root library entry.
 
 ## Output
 
-PackSift strips the tarball `package/` prefix, hashes raw unpacked file bytes, and
-omits unchanged files from the report. Changed text files show line counts by
+PackSift strips the tarball root folder (usually `package/`, but npm accepts any
+name), skips links as npm does, hashes raw unpacked file bytes, and omits
+unchanged files from the report. A tarball file that cannot be extracted under
+its own name, such as one of two names that differ only in case on macOS, is an
+error rather than a missing line. Changed text files show line counts by
 default; `--diff` adds unified diffs. Binary, non-text, or large changed files
 show size-only changes.
 

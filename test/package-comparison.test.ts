@@ -1,0 +1,118 @@
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
+import os from "node:os";
+import path from "node:path";
+import { Header } from "tar";
+import { afterEach, describe, expect, it } from "vitest";
+import { analyze } from "../src/index.js";
+import { extractPackageTarball } from "../src/registry.js";
+import { PackageManifest, Report } from "../src/types.js";
+
+// Synthetic package pairs. File contents are inert text and nothing is executed.
+
+interface Entry {
+  path: string;
+  body?: string | Buffer;
+  link?: string;
+}
+
+const NETWORK = "require('https');\n";
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe("tarball contents npm would install", () => {
+  it("accepts any root folder name", async () => {
+    // @types packages use the package name as their root folder.
+    const report = await compare(
+      [manifest({}, "node"), { path: "node/index.js", body: "1\n" }],
+      [manifest({ scripts: { postinstall: "node added.js" } }, "node"), { path: "node/index.js", body: "1\n" }, { path: "node/added.js", body: NETWORK }]
+    );
+    expect(changedPaths(report)).toEqual(["added.js", "package.json"]);
+    expect(signalIds(report)).toEqual(expect.arrayContaining(["lifecycle-scripts", "install-path-network"]));
+  });
+
+  it("reads every root folder of a mixed tarball", async () => {
+    const report = await compare([manifest()], [manifest(), { path: "x/added.js", body: NETWORK }]);
+    expect(changedPaths(report)).toEqual(["added.js"]);
+  });
+
+  it("skips links like npm does", async () => {
+    const report = await compare([manifest()], [manifest(), { path: "package/hosts.js", link: "/etc/hosts" }]);
+    expect(changedPaths(report)).toEqual([]);
+  });
+
+  it("refuses an entry it cannot place inside the package", async () => {
+    const dir = await tempRoot();
+    await expect(extract(dir, "new", [manifest(), { path: "package/../../escaped.js", body: "1" }])).rejects.toThrow("escaped.js");
+    await expect(stat(path.join(dir, "escaped.js"))).rejects.toThrow();
+  });
+
+  it("reports names the filesystem cannot keep apart", async () => {
+    const entries = [manifest(), { path: "package/Util.js", body: NETWORK }, { path: "package/util.js", body: "1\n" }];
+    const dir = await tempRoot();
+    await writeFile(path.join(dir, "probe"), "");
+    const ignoresCase = await stat(path.join(dir, "PROBE")).then(() => true, () => false);
+    if (ignoresCase) await expect(compare([manifest()], entries)).rejects.toThrow("util.js");
+    else expect(changedPaths(await compare([manifest()], entries))).toEqual(["Util.js", "util.js"]);
+  });
+});
+
+function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
+  return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
+}
+
+function source(name: string, body: string): Entry {
+  return { path: `package/${name}`, body };
+}
+
+async function compare(oldEntries: Entry[], newEntries: Entry[], registry: PackageManifest = {}, includeDiffs = false): Promise<Report> {
+  const dir = await tempRoot();
+  return analyze(
+    {
+      packageName: "p",
+      oldVersion: "1.0.0",
+      newVersion: "1.0.1",
+      oldDir: await extract(dir, "old", oldEntries),
+      newDir: await extract(dir, "new", newEntries),
+      oldRegistryManifest: {},
+      newRegistryManifest: registry
+    },
+    { includeDiffs }
+  );
+}
+
+async function tempRoot(): Promise<string> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "packsift-comparison-"));
+  roots.push(root);
+  return root;
+}
+
+async function extract(root: string, label: string, entries: Entry[]): Promise<string> {
+  const tarballPath = path.join(root, `${label}.tgz`);
+  const extractDir = path.join(root, label);
+  await writeFile(tarballPath, tarball(entries));
+  await extractPackageTarball(tarballPath, extractDir);
+  return extractDir;
+}
+
+function tarball(entries: Entry[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const body = Buffer.from(entry.body ?? "");
+    const header = new Header({ path: entry.path, mode: 0o644, size: body.length, type: entry.link ? "SymbolicLink" : "File", linkpath: entry.link, mtime: new Date(0) });
+    header.encode();
+    blocks.push(header.block as Buffer, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+}
+
+function changedPaths(report: Report): string[] {
+  return report.files.entries.map((entry) => entry.path).sort();
+}
+
+function signalIds(report: Report): string[] {
+  return report.signals.map((signal) => signal.id);
+}
