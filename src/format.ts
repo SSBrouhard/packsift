@@ -245,6 +245,12 @@ function formatBatchAdvisoryVersion(result: AdvisoryVersionResult): string {
   return result.vulns.length === 0 ? "none" : `${result.vulns.length}`;
 }
 
+const REGISTRY_FIELD_LABELS: Record<string, string> = {
+  registryDependencies: "dependencies in registry metadata, not in the tarball package.json",
+  registryOptionalDependencies: "optionalDependencies in registry metadata, not in the tarball package.json",
+  registryPeerDependencies: "peerDependencies in registry metadata, not in the tarball package.json"
+};
+
 function formatSignal(signal: Signal): string[] {
   const lines = [`  ${signal.title}`];
   switch (signal.id) {
@@ -303,7 +309,8 @@ function formatSignal(signal: Signal): string[] {
     case "dependency-fields": {
       const details = signal.details as Record<string, { added: { name: string; version: string }[]; removed: { name: string; version: string }[]; changed: { name: string; old: string; new: string }[]; interest: string }>;
       for (const [field, diff] of Object.entries(details)) {
-        lines.push(`     ${field}${diff.interest === "lower" ? " (lower-interest)" : ""}`);
+        const label = REGISTRY_FIELD_LABELS[field] ?? field;
+        lines.push(`     ${label}${diff.interest === "lower" ? " (lower-interest)" : ""}`);
         for (const item of diff.added) lines.push(`       + ${item.name}@${item.version}`);
         for (const item of diff.removed) lines.push(`       - ${item.name}@${item.version}`);
         for (const item of diff.changed) lines.push(`       ~ ${item.name}: ${item.old} -> ${item.new}`);

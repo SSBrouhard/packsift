@@ -304,7 +304,8 @@ Signals are deterministic tripwires:
 - New `bin` entries.
 - Unpacked size growth over 2x or over 1 MB.
 - Dependency-field changes in `dependencies`, `optionalDependencies`,
-  `peerDependencies`, and `devDependencies`.
+  `peerDependencies`, and `devDependencies`, plus dependencies that only the
+  registry metadata declares, because npm resolves the tree from that metadata.
 - Package license field changes and changed license files.
 
 ## Scope

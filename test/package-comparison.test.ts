@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Header } from "tar";
 import { afterEach, describe, expect, it } from "vitest";
-import { analyze } from "../src/index.js";
+import { analyze, formatHuman } from "../src/index.js";
 import { extractPackageTarball } from "../src/registry.js";
 import { PackageManifest, Report } from "../src/types.js";
 
@@ -69,6 +69,18 @@ describe("package.json fields", () => {
 
   it("fails when package.json is not valid JSON", async () => {
     await expect(compare([manifest()], [{ path: "package/package.json", body: "{ nope" }])).rejects.toThrow("package.json");
+  });
+
+  it("reports dependencies that only the registry metadata declares", async () => {
+    // npm resolves the dependency tree from registry metadata, not from the tarball.
+    const report = await compare([manifest()], [manifest({ optionalDependencies: { fine: "1.0.0" } })], {
+      dependencies: { extra: "1.0.0", fine: "1.0.0" },
+      optionalDependencies: { fine: "1.0.0" }
+    });
+    const details = report.signals.find((signal) => signal.id === "dependency-fields")?.details as Record<string, unknown>;
+    expect(details.registryDependencies).toMatchObject({ added: [{ name: "extra", version: "1.0.0" }], changed: [] });
+    expect(details.registryOptionalDependencies).toBeUndefined();
+    expect(formatHuman(report, false)).toContain("+ extra@1.0.0");
   });
 });
 

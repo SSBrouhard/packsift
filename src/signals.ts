@@ -37,7 +37,7 @@ export async function computeSignals(input: SignalInput): Promise<Signal[]> {
     await installPathNetworkCode(input.newRoot, input.newManifest, input.entries),
     newBinEntries(input.oldManifest, input.newManifest),
     sizeDeltaSignal(input.sizeDelta),
-    dependencyFields(input.oldManifest, input.newManifest),
+    dependencyFields(input),
     licenseSignal(input.oldManifest, input.newManifest, input.entries)
   ];
   return signals.filter((signal): signal is Signal => Boolean(signal));
@@ -202,7 +202,7 @@ function sizeDeltaSignal(sizeDelta: SizeDelta): Signal | undefined {
   return sizeDelta.fired ? { id: "size-delta", title: "Size delta", details: sizeDelta as unknown as JsonValue } : undefined;
 }
 
-function dependencyFields(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
+function dependencyFields({ oldManifest, newManifest, oldRegistryManifest, newRegistryManifest }: SignalInput): Signal | undefined {
   const fields = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
   const details: Record<string, JsonValue> = {};
   for (const field of fields) {
@@ -210,6 +210,19 @@ function dependencyFields(oldManifest: PackageManifest, newManifest: PackageMani
     if (diff.added.length || diff.removed.length || diff.changed.length) {
       details[field] = { ...diff, interest: field === "devDependencies" ? "lower" : "normal" };
     }
+  }
+
+  // npm resolves the tree from registry metadata, so a dependency declared only there is installed too.
+  const packaged = (name: string) => [newManifest.dependencies, newManifest.optionalDependencies, newManifest.peerDependencies].map((record) => record?.[name]);
+  for (const [field, key] of [
+    ["dependencies", "registryDependencies"],
+    ["optionalDependencies", "registryOptionalDependencies"],
+    ["peerDependencies", "registryPeerDependencies"]
+  ] as const) {
+    const diff = diffRecord(oldRegistryManifest[field] ?? {}, newRegistryManifest[field] ?? {});
+    const added = diff.added.filter((item) => !packaged(item.name).includes(item.version));
+    const changed = diff.changed.filter((item) => !packaged(item.name).includes(item.new));
+    if (added.length || changed.length) details[key] = { added, removed: [], changed, interest: "normal" };
   }
   return Object.keys(details).length
     ? { id: "dependency-fields", title: "Dependency-field changes", details }
