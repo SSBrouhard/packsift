@@ -260,6 +260,30 @@ describe("install-script file resolution", () => {
   ])("finds %s", async (_, postinstall, files, expected) => {
     expect(await run(postinstall, files as Record<string, string>)).toEqual([expected]);
   });
+
+  it.each([
+    ["an interpreter argument", "node \"my script.js\"", "my.js"],
+    ["a single-quoted argument", "node 'my script.js'", "my.js"],
+    ["a nested quoted argument", "sh -c \"node \\\"my script.js\\\"\"", "my.js"],
+    ["a Windows path", "node \"my dir\\script.js\"", "my.js"],
+    ["a relative argument", "node \"./my script.js\"", "my.js"],
+    ["a relative option value", "node -r \"./my hook.js\" other.js", "my.js"],
+    ["a relative command", "'./my script.sh' --fast", "my.js"],
+    ["a quoted name followed by an argument", "node \"my script.js\" extra.js", "extra.js"]
+  ])("does not take part of %s for another file", async (_, postinstall, other) => {
+    expect(await run(postinstall, { [other]: NETWORK, "my script.js": local })).toEqual([]);
+  });
+
+  it.each([
+    ["a command after a quoted name", "node \"my script.js\" && ./next.sh"],
+    ["a script with a quoted argument", "./next.sh \"some text\""],
+    ["a quoted command", "sh -c \"./next.sh --fast\""],
+    ["a command between quoted words", "echo \"node \" && ./next.sh \"x\""],
+    ["a substitution between quoted words", "echo \"node \" $(./next.sh) \"x\""],
+    ["a command in script text", "node -e \"require('child_process').execSync('./next.sh --fast')\""]
+  ])("still finds %s", async (_, postinstall) => {
+    expect(await run(postinstall, { "next.sh": "curl example.test\n", "my script.js": local })).toContain("next.sh");
+  });
 });
 
 it("reports a removed lifecycle script", async () => {

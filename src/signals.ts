@@ -392,8 +392,24 @@ function gypLocalFileRefs(text: string): string[] {
   return [...refs].sort();
 }
 
+// A quoted file name: after an interpreter, or a ./ path that is a word of its own. A `-c` string is a command, not a name.
+// Shell syntax between the quotes means they only happen to enclose it, so that text stays in the search.
+const QUOTED_FILE = new RegExp(
+  String.raw`(?:(?<=\b(?:${BUILD_INTERPRETERS.join("|")})\s+)|(?<=^|[\s;&|=])(?=\\?["']\.\.?/)(?<!\s[-/]\w*c\s+))\\?(["'])((?:(?!\\?\1)[^;&|$<>\n\x60])+)\\?\1`,
+  "g"
+);
+
 function directFileRefs(command: string): string[] {
   const refs = new Set<string>();
+  const add = (name: string) => {
+    const ref = normalizeLocalRef(name);
+    if (ref) refs.add(ref);
+  };
+  // Once found it becomes "-", which is never a file, so that the patterns for unquoted names cannot match its first word.
+  const rest = command.replace(QUOTED_FILE, (_match, _quote, name: string) => {
+    add(name);
+    return "-";
+  });
   const patterns = [
     new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+([^\s;&|]+)`, "g"),
     new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+\\?["']([^"'\\]+)\\?["']`, "g"),
@@ -402,10 +418,7 @@ function directFileRefs(command: string): string[] {
     /["'](\.\.?\/[^"'\\]+)\\?["']/g
   ];
   for (const pattern of patterns) {
-    for (const match of command.matchAll(pattern)) {
-      const ref = normalizeLocalRef(match[1]);
-      if (ref) refs.add(ref);
-    }
+    for (const match of rest.matchAll(pattern)) add(match[1]);
   }
   return [...refs];
 }
