@@ -178,6 +178,54 @@ describe("terminal control characters", () => {
   });
 });
 
+describe("install-script file resolution", () => {
+  const hitSources = (report: Awaited<ReturnType<typeof compare>>) =>
+    ((report.signals.find((signal) => signal.id === "install-path-network")?.details as { hits?: { source: string }[] })?.hits ?? []).map((hit) => hit.source);
+  const run = async (postinstall: string, files: Record<string, string>, main?: string) =>
+    hitSources(await compare([manifest()], [manifest({ main, scripts: { postinstall } }), ...Object.entries(files).map(([name, body]) => source(name, body))]));
+  const local = "module.exports = 1\n";
+
+  it("uses the package main instead of an unrelated index file", async () => {
+    expect(await run("node .", { "real.js": local, "index.js": NETWORK }, "real.js")).toEqual([]);
+    expect(await run("node .", { "real.js": NETWORK, "index.js": local }, "real.js")).toEqual(["real.js"]);
+    expect(await run("node .", { "index.js": NETWORK }, "missing.js")).toEqual(["index.js"]);
+    expect(await run("node ./", { "real.js": NETWORK }, "real.js")).toEqual(["real.js"]);
+  });
+
+  it("uses a folder's own package main", async () => {
+    const nested = { "scripts/package.json": JSON.stringify({ main: "./setup" }) };
+    expect(await run("node scripts", { ...nested, "scripts/setup.js": NETWORK, "scripts/index.js": local })).toEqual(["scripts/setup.js"]);
+    expect(await run("node s.js", { ...nested, "s.js": "require('./scripts')\n", "scripts/setup.js": NETWORK })).toEqual(["s.js -> scripts/setup.js"]);
+    expect(await run("node scripts", { ...nested, "scripts/setup/index.js": NETWORK })).toEqual(["scripts/setup/index.js"]);
+  });
+
+  it("prefers an exact file, then an extension, then a folder", async () => {
+    expect(await run("node s.js", { "s.js": "require('./a')\n", "a.js": local, "a/index.js": NETWORK })).toEqual([]);
+    expect(await run("node s.js", { "s.js": "require('./a/')\n", "a.js": local, "a/index.js": NETWORK })).toEqual(["s.js -> a/index.js"]);
+  });
+
+  it.each([
+    ["points outside the package", "../../outside.js"],
+    ["points at its own folder", "."],
+    ["is not text", { file: "x.js" }]
+  ])("falls back to the index when a package main %s", async (_, main) => {
+    expect(await run("node lib", { "lib/package.json": JSON.stringify({ main }), "lib/index.js": NETWORK })).toEqual(["lib/index.js"]);
+  });
+
+  it("falls back to the index when a nested package.json is not JSON", async () => {
+    expect(await run("node lib", { "lib/package.json": "{", "lib/index.js": NETWORK })).toEqual(["lib/index.js"]);
+  });
+
+  it.each([
+    ["a quoted name with a space", "node \"my script.js\"", { "my script.js": NETWORK }, "my script.js"],
+    ["a quoted path with a space", "'./my script.sh'", { "my script.sh": NETWORK }, "my script.sh"],
+    ["a nested quoted name", "sh -c \"node \\\"my script.js\\\"\"", { "my script.js": NETWORK }, "my script.js"],
+    ["import with a space before the parenthesis", "node s.mjs", { "s.mjs": "await import ('./e.mjs')\n", "e.mjs": NETWORK }, "s.mjs -> e.mjs"]
+  ])("finds %s", async (_, postinstall, files, expected) => {
+    expect(await run(postinstall, files as Record<string, string>)).toEqual([expected]);
+  });
+});
+
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
   return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
 }

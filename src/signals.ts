@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { FileChange, FileInfo, JsonValue, Maintainer, PackageManifest, Signal, SizeDelta } from "./types.js";
-import { fileExists, readText } from "./files.js";
+import { fileExists, parsePackageJson, readText } from "./files.js";
 
 const LIFECYCLE_SCRIPTS = ["preinstall", "install", "postinstall", "prepare", "prepublishOnly"];
 const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns", "tls", "dgram", "curl", "wget"];
@@ -154,18 +154,13 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
   for (const [name, command] of scripts) {
     const terms = matchingTerms(command);
     if (terms.length) hits.push({ source: `script:${name}`, terms });
-    const refs = directFileRefs(command);
-    // `node .` runs the package entry point.
-    if (refs.includes(".")) refs.push(...normalizeLocalRefs(typeof manifest.main === "string" ? manifest.main : "index.js"));
-    for (const ref of refs) {
-      if (await fileExists(newRoot, ref)) referencedFiles.set(ref, ref);
-    }
+    for (const file of await resolveLocalFiles(newRoot, directFileRefs(command))) referencedFiles.set(file, file);
   }
 
   for (const entry of changedGypEntries(entries)) {
     const text = await readText(newRoot, entry.path);
-    for (const ref of gypLocalFileRefs(text)) {
-      if ((await fileExists(newRoot, ref)) && !referencedFiles.has(ref)) referencedFiles.set(ref, `${entry.path} -> ${ref}`);
+    for (const file of await resolveLocalFiles(newRoot, gypLocalFileRefs(text))) {
+      if (!referencedFiles.has(file)) referencedFiles.set(file, `${entry.path} -> ${file}`);
     }
   }
 
@@ -173,12 +168,9 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
     const text = await readText(newRoot, ref);
     const terms = matchingTerms(text);
     if (terms.length) hits.push({ source, terms });
-    for (const imported of directImportRefs(text, ref)) {
-      if (await fileExists(newRoot, imported)) {
-        const importedText = await readText(newRoot, imported);
-        const importedTerms = matchingTerms(importedText);
-        if (importedTerms.length) hits.push({ source: imported === source ? source : `${source} -> ${imported}`, terms: importedTerms });
-      }
+    for (const imported of await resolveLocalFiles(newRoot, directImportRefs(text, ref))) {
+      const importedTerms = matchingTerms(await readText(newRoot, imported));
+      if (importedTerms.length) hits.push({ source: imported === source ? source : `${source} -> ${imported}`, terms: importedTerms });
     }
   }
 
@@ -406,14 +398,15 @@ function directFileRefs(command: string): string[] {
   const refs = new Set<string>();
   const patterns = [
     new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+([^\s;&|]+)`, "g"),
-    /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-    /(?:^|[\s;&|"'(=])(\.\.?\/[^\s;&|"')]+)/g
+    new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+\\?["']([^"'\\]+)\\?["']`, "g"),
+    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /(?:^|[\s;&|"'(=])(\.\.?\/[^\s;&|"')]+)/g,
+    /["'](\.\.?\/[^"'\\]+)\\?["']/g
   ];
   for (const pattern of patterns) {
     for (const match of command.matchAll(pattern)) {
-      for (const ref of normalizeLocalRefs(match[1])) {
-        refs.add(ref);
-      }
+      const ref = normalizeLocalRef(match[1]);
+      if (ref) refs.add(ref);
     }
   }
   return [...refs];
@@ -422,7 +415,7 @@ function directFileRefs(command: string): string[] {
 function directImportRefs(text: string, fromFile: string): string[] {
   const refs = new Set<string>();
   const patterns = [
-    /\b(?:require|import)\(\s*["']([^"']+)["']\s*\)/g,
+    /\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/g,
     // Covers `import x from`, `export x from` and bare imports in linear time.
     /\b(?:from|import)\s*["']([^"']+)["']/g
   ];
@@ -430,21 +423,59 @@ function directImportRefs(text: string, fromFile: string): string[] {
     for (const match of text.matchAll(pattern)) {
       if (!match[1].startsWith(".")) continue;
       const base = path.posix.dirname(fromFile);
-      for (const normalized of normalizeLocalRefs(path.posix.join(base, match[1]))) {
-        refs.add(normalized);
-      }
+      const normalized = normalizeLocalRef(path.posix.join(base, match[1]));
+      if (normalized) refs.add(normalized);
     }
   }
   return [...refs];
 }
 
-function normalizeLocalRefs(ref: string): string[] {
-  const cleaned = path.posix.normalize(ref.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/")).replace(/^\.\//, "");
-  if (!cleaned || cleaned.startsWith("-") || cleaned.includes("://")) return [];
-  if (cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("/")) return [];
-  // Node also adds extensions to dotted names (`./a.min`) and resolves a folder to its index file.
-  const suffixes = [".js", ".cjs", ".mjs", "/index.js", "/index.cjs", "/index.mjs"];
-  return [cleaned, ...suffixes.map((suffix) => path.posix.normalize(`${cleaned}${suffix}`))];
+/** A reference as a path inside the package, or undefined when it is an option, a URL, or outside the package. */
+function normalizeLocalRef(ref: string): string | undefined {
+  const cleaned = path.posix.normalize(ref.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/")).replace(/^\.\/(?=.)/, "");
+  if (!cleaned || cleaned.startsWith("-") || cleaned.includes("://")) return undefined;
+  if (cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("/")) return undefined;
+  return cleaned;
+}
+
+async function resolveLocalFiles(root: string, refs: string[]): Promise<string[]> {
+  const files = await Promise.all(refs.map((ref) => resolveLocalFile(root, ref)));
+  return [...new Set(files.filter((file) => file !== undefined))];
+}
+
+/** The one file Node would load for a reference: the file, the name plus an extension, then a folder's package main or index. */
+async function resolveLocalFile(root: string, ref: string): Promise<string | undefined> {
+  const folder = path.posix.join(ref, "/");
+  const file = ref === folder || ref === "." ? undefined : await firstFile(root, SCRIPT_SUFFIXES.map((suffix) => `${ref}${suffix}`));
+  if (file) return file;
+  // As in Node, a main leads to a file or an index, never to another package.json, so this cannot loop.
+  const main = await folderMain(root, folder);
+  const candidates = main ? [...SCRIPT_SUFFIXES.map((suffix) => `${main}${suffix}`), ...indexFiles(main)] : [];
+  return firstFile(root, [...candidates, ...indexFiles(folder)]);
+}
+
+const SCRIPT_SUFFIXES = ["", ".js", ".cjs", ".mjs"];
+
+function indexFiles(folder: string): string[] {
+  return ["index.js", "index.cjs", "index.mjs"].map((name) => path.posix.join(folder, name));
+}
+
+async function firstFile(root: string, candidates: string[]): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    if (await fileExists(root, candidate)) return candidate;
+  }
+  return undefined;
+}
+
+async function folderMain(root: string, folder: string): Promise<string | undefined> {
+  const file = path.posix.join(folder, "package.json");
+  if (!(await fileExists(root, file))) return undefined;
+  try {
+    const { main } = parsePackageJson(await readText(root, file)) as { main?: unknown };
+    return typeof main === "string" && main ? normalizeLocalRef(path.posix.join(folder, main)) : undefined;
+  } catch {
+    return undefined; // Node cannot load a folder with a broken package.json either; its index is still worth a look.
+  }
 }
 
 function startsWithBuildInterpreter(command: string): boolean {
