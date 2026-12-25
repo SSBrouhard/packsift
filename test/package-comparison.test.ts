@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import os from "node:os";
@@ -230,6 +231,14 @@ it("reports a removed lifecycle script", async () => {
   const report = await compare([manifest({ scripts: { prepare: "tsc", test: "x" } })], [manifest()]);
   expect(report.signals.find((signal) => signal.id === "lifecycle-scripts")?.details).toEqual({ prepare: { old: "tsc", new: null } });
   expect(formatHuman(report, false)).toContain("prepare: tsc -> <absent>");
+});
+
+it("prints an error on one line when it quotes package data", async () => {
+  const file = path.join(await tempRoot(), "p.tgz");
+  await writeFile(file, tarball([manifest({ name: "p\nsecond line" })]));
+  // The names differ, so this stops before it would contact a registry.
+  const cli = spawnSync(process.execPath, ["dist/cli.js", "pack-check", file, "--against", "q@1.0.0", "--registry", "http://127.0.0.1:9"], { encoding: "utf8" });
+  expect([cli.status, cli.stderr]).toEqual([1, "packsift: Package names differ: q vs p\\u000asecond line\n"]);
 });
 
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {

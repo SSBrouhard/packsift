@@ -6,7 +6,8 @@ const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-
 // Package text is shown as plain text: control characters appear as escapes.
 type Line = string | { rendered: string };
 
-function escapeUnsafe(value: string): string {
+/** Makes package text safe to print as part of one terminal line. */
+export function escapeUnsafe(value: string): string {
   return value.replace(UNSAFE_CHARS, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
