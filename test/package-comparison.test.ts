@@ -128,6 +128,30 @@ describe("source and binary classification", () => {
   });
 });
 
+describe("install-script references", () => {
+  it.each([
+    ["a direct ./script", "./install.sh", { "install.sh": "curl example.invalid\n" }],
+    ["a quoted ./script", "sh -c \"./install.sh\"", { "install.sh": "curl example.invalid\n" }],
+    ["a folder", "node scripts", { "scripts/index.js": NETWORK }],
+    ["the package main", "node .", { "main.js": NETWORK }],
+    ["a required folder", "node s.js", { "s.js": "require('./lib')\n", "lib/index.js": NETWORK }],
+    ["a dotted module name", "node s.js", { "s.js": "require('./a.min')\n", "a.min.js": NETWORK }],
+    ["a spaced require", "node s.js", { "s.js": "require( './e' )\n", "e.js": NETWORK }],
+    ["a dynamic import", "node s.mjs", { "s.mjs": "await import('./e.mjs')\n", "e.mjs": NETWORK }],
+    ["a re-export", "node s.mjs", { "s.mjs": "export * from './e.mjs'\n", "e.mjs": NETWORK }],
+    ["raw sockets", "node s.js", { "s.js": "require('tls'); require('dgram')\n" }]
+  ])("follows %s", async (_, postinstall, files) => {
+    const report = await compare([manifest()], [manifest({ main: "main.js", scripts: { postinstall } }), ...Object.entries(files).map(([name, body]) => source(name, body))]);
+    expect(signalIds(report)).toContain("install-path-network");
+  });
+
+  it("scans a large import-heavy script quickly", async () => {
+    const files = [source("s.js", `${"import ".repeat(100_000)}\nimport './e.js'\n`), source("e.js", NETWORK)];
+    const report = await compare([manifest()], [manifest({ scripts: { postinstall: "node s.js" } }), ...files]);
+    expect(signalIds(report)).toContain("install-path-network");
+  }, 10_000);
+});
+
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
   return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
 }

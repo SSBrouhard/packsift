@@ -300,7 +300,8 @@ Signals are deterministic tripwires:
   command substitutions, interpreter build commands, and native source presence.
 - Install-path network-capable code found in lifecycle commands or local GYP
   command-substitution/build-command targets, plus one-hop local
-  `require`/`import` references.
+  `require`/`import`/`export ... from` references. `node .` and folder paths
+  resolve to the package main or index file.
 - New `bin` entries, and existing ones that point at another file.
 - Unpacked size growth over 2x or over 1 MB.
 - Dependency-field changes in `dependencies`, `optionalDependencies`,

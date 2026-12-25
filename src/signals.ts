@@ -4,7 +4,7 @@ import { FileChange, FileInfo, JsonValue, Maintainer, PackageManifest, Signal, S
 import { fileExists, readText } from "./files.js";
 
 const LIFECYCLE_SCRIPTS = ["preinstall", "install", "postinstall", "prepare", "prepublishOnly"];
-const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns"];
+const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns", "tls", "dgram", "curl", "wget"];
 const SOURCE_EXTENSIONS = new Set([".js", ".ts", ".mjs", ".cjs"]);
 const NATIVE_SOURCE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh"]);
 const BUILD_INTERPRETERS = ["node", "python", "python3", "sh", "bash"];
@@ -154,7 +154,10 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
   for (const [name, command] of scripts) {
     const terms = matchingTerms(command);
     if (terms.length) hits.push({ source: `script:${name}`, terms });
-    for (const ref of directFileRefs(command)) {
+    const refs = directFileRefs(command);
+    // `node .` runs the package entry point.
+    if (refs.includes(".")) refs.push(...normalizeLocalRefs(typeof manifest.main === "string" ? manifest.main : "index.js"));
+    for (const ref of refs) {
       if (await fileExists(newRoot, ref)) referencedFiles.set(ref, ref);
     }
   }
@@ -403,8 +406,8 @@ function directFileRefs(command: string): string[] {
   const refs = new Set<string>();
   const patterns = [
     new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+([^\s;&|]+)`, "g"),
-    /\brequire\(["']([^"']+)["']\)/g,
-    /\b((?:\.\/|\.\.\/)[^\s;&|]+)/g
+    /\brequire\(\s*["']([^"']+)["']\s*\)/g,
+    /(?:^|[\s;&|"'(=])(\.\.?\/[^\s;&|"')]+)/g
   ];
   for (const pattern of patterns) {
     for (const match of command.matchAll(pattern)) {
@@ -419,8 +422,9 @@ function directFileRefs(command: string): string[] {
 function directImportRefs(text: string, fromFile: string): string[] {
   const refs = new Set<string>();
   const patterns = [
-    /\brequire\(["']([^"']+)["']\)/g,
-    /\bimport\s+(?:[^"']+\s+from\s+)?["']([^"']+)["']/g
+    /\b(?:require|import)\(\s*["']([^"']+)["']\s*\)/g,
+    // Covers `import x from`, `export x from` and bare imports in linear time.
+    /\b(?:from|import)\s*["']([^"']+)["']/g
   ];
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
@@ -438,9 +442,9 @@ function normalizeLocalRefs(ref: string): string[] {
   const cleaned = path.posix.normalize(ref.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/")).replace(/^\.\//, "");
   if (!cleaned || cleaned.startsWith("-") || cleaned.includes("://")) return [];
   if (cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("/")) return [];
-  if (path.posix.extname(cleaned)) return [cleaned];
-  const candidates = [cleaned, `${cleaned}.js`, `${cleaned}.cjs`, `${cleaned}.mjs`];
-  return candidates;
+  // Node also adds extensions to dotted names (`./a.min`) and resolves a folder to its index file.
+  const suffixes = [".js", ".cjs", ".mjs", "/index.js", "/index.cjs", "/index.mjs"];
+  return [cleaned, ...suffixes.map((suffix) => path.posix.normalize(`${cleaned}${suffix}`))];
 }
 
 function startsWithBuildInterpreter(command: string): boolean {
