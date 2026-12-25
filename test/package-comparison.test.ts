@@ -104,6 +104,30 @@ describe("package.json fields", () => {
   });
 });
 
+describe("source and binary classification", () => {
+  const filler = Array.from({ length: 200 }, (_, index) => `const v${index} = ${index};`);
+
+  it("flags one long line in a file", async () => {
+    const padded = filler.with(9, `${filler[9]}${" ".repeat(300)}eval("${"A".repeat(3000)}")`);
+    const report = await compare([manifest(), source("index.js", filler.join("\n"))], [manifest(), source("index.js", padded.join("\n"))]);
+    expect(signalIds(report)).toContain("minified-source");
+  });
+
+  it("measures source that contains a NUL byte", async () => {
+    const report = await compare([manifest()], [manifest(), source("m.js", `/*\0*/${"a=1;".repeat(3000)}`)]);
+    expect(signalIds(report)).toContain("minified-source");
+  });
+
+  it.each([
+    ["universal Mach-O", "cafebabe00000002010000070000000300004000"],
+    ["64-bit universal Mach-O", "cafebabf00000002010000070000000300004000"],
+    ["WebAssembly without its extension", "0061736d01000000"]
+  ])("flags %s as an executable payload", async (_, hex) => {
+    const report = await compare([manifest()], [manifest(), { path: "package/tool", body: Buffer.from(hex, "hex") }]);
+    expect(signalIds(report)).toContain("executable-payloads");
+  });
+});
+
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
   return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
 }

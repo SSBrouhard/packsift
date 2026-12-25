@@ -292,10 +292,10 @@ Signals are deterministic tripwires:
 - Lifecycle script changes for `preinstall`, `install`, `postinstall`,
   `prepare`, and `prepublishOnly`.
 - Maintainer or publisher changes from npm registry metadata.
-- Added or changed native executable payloads, including `.node`, `.wasm`, ELF,
-  Mach-O, and Windows PE files.
+- Added or changed native executable payloads, including `.node`, WebAssembly,
+  ELF, Mach-O (single or universal), and Windows PE files.
 - New or newly minified JavaScript or TypeScript source by line-length
-  heuristic.
+  heuristic, including one line over 2 KB in an otherwise ordinary file.
 - Added or changed `binding.gyp`, `*.gyp`, or `*.gypi` files, with GYP
   command substitutions, interpreter build commands, and native source presence.
 - Install-path network-capable code found in lifecycle commands or local GYP

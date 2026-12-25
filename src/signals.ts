@@ -2,7 +2,6 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { FileChange, FileInfo, JsonValue, Maintainer, PackageManifest, Signal, SizeDelta } from "./types.js";
 import { fileExists, readText } from "./files.js";
-import { looksTextualBytes } from "./diff.js";
 
 const LIFECYCLE_SCRIPTS = ["preinstall", "install", "postinstall", "prepare", "prepublishOnly"];
 const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns"];
@@ -271,17 +270,21 @@ async function hasNativeMagic(root: string, relative: string): Promise<boolean> 
     hex4 === "feedfacf" ||
     hex4 === "cefaedfe" ||
     hex4 === "cffaedfe" ||
+    hex4 === "cafebabe" || // universal Mach-O, also Java class files
+    hex4 === "cafebabf" ||
+    hex4 === "0061736d" || // WebAssembly
     hex2 === "4d5a"
   );
 }
 
 function looksMinified(bytes: Buffer): boolean {
-  if (!looksTextualBytes(bytes) || bytes.length < 2048) return false;
+  if (bytes.length < 2048) return false;
+  // Node runs source that contains NUL bytes, so binary-looking source is still measured.
   const text = bytes.toString("utf8");
   const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
   if (lines.length === 0) return false;
   const average = lines.reduce((sum, line) => sum + line.length, 0) / lines.length;
-  return average > 500 || (lines.length <= 2 && bytes.length > 2048);
+  return average > 500 || lines.some((line) => line.length > 2048);
 }
 
 function matchingTerms(text: string): string[] {
