@@ -82,6 +82,26 @@ describe("package.json fields", () => {
     expect(details.registryOptionalDependencies).toBeUndefined();
     expect(formatHuman(report, false)).toContain("+ extra@1.0.0");
   });
+
+  it("reports a bin entry that points at another file", async () => {
+    const report = await compare([manifest({ bin: { p: "./cli.js" } })], [manifest({ bin: { p: "added.js" } })]);
+    expect(report.signals.find((signal) => signal.id === "new-bin")?.details).toEqual({
+      added: {},
+      changed: { p: { old: "./cli.js", new: "added.js" } }
+    });
+    expect(formatHuman(report, false)).toContain("p: ./cli.js -> added.js");
+  });
+
+  it("treats a string bin as the unscoped command name", async () => {
+    const report = await compare([manifest({ name: "@s/p", bin: "cli.js" })], [manifest({ name: "@s/p", bin: { p: "./cli.js" } })]);
+    expect(signalIds(report)).not.toContain("new-bin");
+  });
+
+  it("reports names shared with built-in object properties", async () => {
+    const report = await compare([manifest()], [manifest({ dependencies: { constructor: "1.0.0" }, bin: { constructor: "x.js" } })]);
+    expect(signalIds(report)).toEqual(expect.arrayContaining(["dependency-fields", "new-bin"]));
+    expect(formatHuman(report, false)).toContain("+ constructor@1.0.0");
+  });
 });
 
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {

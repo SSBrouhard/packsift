@@ -192,10 +192,19 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
 function newBinEntries(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
   const oldBin = normalizeBin(oldManifest.bin, oldManifest.name);
   const newBin = normalizeBin(newManifest.bin, newManifest.name);
-  const added = Object.keys(newBin).filter((key) => !(key in oldBin)).sort();
-  return added.length
-    ? { id: "new-bin", title: "New bin entries", details: { added: Object.fromEntries(added.map((key) => [key, newBin[key]])) } }
-    : undefined;
+  const added = Object.keys(newBin).filter((key) => !Object.hasOwn(oldBin, key)).sort();
+  const changed = Object.keys(newBin)
+    .filter((key) => Object.hasOwn(oldBin, key) && path.posix.normalize(oldBin[key]) !== path.posix.normalize(newBin[key]))
+    .sort();
+  if (!added.length && !changed.length) return undefined;
+  return {
+    id: "new-bin",
+    title: changed.length ? "New or changed bin entries" : "New bin entries",
+    details: {
+      added: Object.fromEntries(added.map((key) => [key, newBin[key]])),
+      ...(changed.length ? { changed: Object.fromEntries(changed.map((key) => [key, { old: oldBin[key], new: newBin[key] }])) } : {})
+    }
+  };
 }
 
 function sizeDeltaSignal(sizeDelta: SizeDelta): Signal | undefined {
@@ -450,21 +459,22 @@ function compareStrings(a: string, b: string): number {
 
 function normalizeBin(bin: PackageManifest["bin"], packageName?: string): Record<string, string> {
   if (!bin) return {};
-  if (typeof bin === "string") return { [packageName ?? ""]: bin };
+  // npm links a string bin under the package name without its scope.
+  if (typeof bin === "string") return { [(packageName ?? "").replace(/^@[^/]*\//, "")]: bin };
   return bin;
 }
 
 function diffRecord(oldValues: Record<string, string>, newValues: Record<string, string>) {
   const added = Object.keys(newValues)
-    .filter((key) => !(key in oldValues))
+    .filter((key) => !Object.hasOwn(oldValues, key))
     .sort()
     .map((name) => ({ name, version: newValues[name] }));
   const removed = Object.keys(oldValues)
-    .filter((key) => !(key in newValues))
+    .filter((key) => !Object.hasOwn(newValues, key))
     .sort()
     .map((name) => ({ name, version: oldValues[name] }));
   const changed = Object.keys(newValues)
-    .filter((key) => key in oldValues && oldValues[key] !== newValues[key])
+    .filter((key) => Object.hasOwn(oldValues, key) && oldValues[key] !== newValues[key])
     .sort()
     .map((name) => ({ name, old: oldValues[name], new: newValues[name] }));
   return { added, removed, changed };

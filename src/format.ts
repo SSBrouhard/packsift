@@ -294,8 +294,9 @@ function formatSignal(signal: Signal): string[] {
       break;
     }
     case "new-bin": {
-      const details = signal.details as { added: Record<string, string> };
+      const details = signal.details as { added: Record<string, string>; changed?: Record<string, { old: string; new: string }> };
       for (const [name, target] of Object.entries(details.added)) lines.push(`     ${name}: ${target}`);
+      for (const [name, target] of Object.entries(details.changed ?? {})) lines.push(`     ${name}: ${target.old} -> ${target.new}`);
       break;
     }
     case "size-delta": {

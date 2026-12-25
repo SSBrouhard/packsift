@@ -301,7 +301,7 @@ Signals are deterministic tripwires:
 - Install-path network-capable code found in lifecycle commands or local GYP
   command-substitution/build-command targets, plus one-hop local
   `require`/`import` references.
-- New `bin` entries.
+- New `bin` entries, and existing ones that point at another file.
 - Unpacked size growth over 2x or over 1 MB.
 - Dependency-field changes in `dependencies`, `optionalDependencies`,
   `peerDependencies`, and `devDependencies`, plus dependencies that only the
