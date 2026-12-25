@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parsePackageJson } from "./files.js";
 import { extractPackageTarball } from "./registry.js";
 import { PackageManifest } from "./types.js";
 
@@ -58,7 +59,7 @@ async function resolveTarballInput(input: string): Promise<string> {
 async function readPackedManifest(extractDir: string): Promise<PackageManifest & { name: string; version: string }> {
   let value: PackageManifest;
   try {
-    value = JSON.parse(await readFile(path.join(extractDir, "package.json"), "utf8")) as PackageManifest;
+    value = parsePackageJson<PackageManifest>(await readFile(path.join(extractDir, "package.json"), "utf8"));
   } catch (error) {
     throw new Error(`Local package tarball has no readable package.json: ${errorMessage(error)}`);
   }

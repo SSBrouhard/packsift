@@ -29,12 +29,19 @@ async function walk(root: string, dir: string, out: Map<string, FileInfo>): Prom
   }
 }
 
+/** Undefined only when the file is absent: an unreadable one must not pass for a missing one. */
 export async function readJsonIfExists<T>(root: string, relative: string): Promise<T | undefined> {
+  if (!(await fileExists(root, relative))) return undefined;
   try {
-    return JSON.parse(await readFile(path.join(root, relative), "utf8")) as T;
-  } catch {
-    return undefined;
+    return parsePackageJson<T>(await readFile(path.join(root, relative), "utf8"));
+  } catch (error) {
+    throw new Error(`Could not read ${relative} from the tarball: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+/** npm ignores a leading byte order mark; JSON.parse rejects it. */
+export function parsePackageJson<T>(text: string): T {
+  return JSON.parse(text.replace(/^\ufeff/, "")) as T;
 }
 
 export async function readText(root: string, relative: string): Promise<string> {

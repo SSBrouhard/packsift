@@ -60,6 +60,18 @@ describe("tarball contents npm would install", () => {
   });
 });
 
+describe("package.json fields", () => {
+  it("accepts a byte order mark", async () => {
+    const next = manifest({ scripts: { postinstall: "node added.js" } });
+    const report = await compare([manifest()], [{ ...next, body: `\ufeff${next.body}` }]);
+    expect(signalIds(report)).toContain("lifecycle-scripts");
+  });
+
+  it("fails when package.json is not valid JSON", async () => {
+    await expect(compare([manifest()], [{ path: "package/package.json", body: "{ nope" }])).rejects.toThrow("package.json");
+  });
+});
+
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
   return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
 }
