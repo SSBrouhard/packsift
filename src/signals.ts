@@ -45,11 +45,9 @@ export async function computeSignals(input: SignalInput): Promise<Signal[]> {
 function lifecycleScripts(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
   const details: Record<string, { old: string | null; new: string | null }> = {};
   for (const name of LIFECYCLE_SCRIPTS) {
-    const oldValue = oldManifest.scripts?.[name];
-    const newValue = newManifest.scripts?.[name];
-    if (newValue !== undefined && oldValue !== newValue) {
-      details[name] = { old: oldValue ?? null, new: newValue };
-    }
+    const oldValue = oldManifest.scripts?.[name] ?? null;
+    const newValue = newManifest.scripts?.[name] ?? null;
+    if (oldValue !== newValue) details[name] = { old: oldValue, new: newValue };
   }
   return Object.keys(details).length
     ? { id: "lifecycle-scripts", title: "Lifecycle scripts", details }

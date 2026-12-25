@@ -289,8 +289,8 @@ comparison.
 
 Signals are deterministic tripwires:
 
-- Lifecycle script changes for `preinstall`, `install`, `postinstall`,
-  `prepare`, and `prepublishOnly`.
+- Lifecycle scripts added, changed, or removed: `preinstall`, `install`,
+  `postinstall`, `prepare`, and `prepublishOnly`.
 - Maintainer or publisher changes from npm registry metadata.
 - Added or changed native executable payloads, including `.node`, WebAssembly,
   ELF, Mach-O (single or universal), and Windows PE files.

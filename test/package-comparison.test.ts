@@ -226,6 +226,12 @@ describe("install-script file resolution", () => {
   });
 });
 
+it("reports a removed lifecycle script", async () => {
+  const report = await compare([manifest({ scripts: { prepare: "tsc", test: "x" } })], [manifest()]);
+  expect(report.signals.find((signal) => signal.id === "lifecycle-scripts")?.details).toEqual({ prepare: { old: "tsc", new: null } });
+  expect(formatHuman(report, false)).toContain("prepare: tsc -> <absent>");
+});
+
 function manifest(extra: Record<string, unknown> = {}, root = "package"): Entry {
   return { path: `${root}/package.json`, body: JSON.stringify({ name: "p", version: "1.0.0", ...extra }) };
 }
