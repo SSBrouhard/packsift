@@ -121,7 +121,8 @@ describe("source and binary classification", () => {
   it.each([
     ["universal Mach-O", "cafebabe00000002010000070000000300004000"],
     ["64-bit universal Mach-O", "cafebabf00000002010000070000000300004000"],
-    ["WebAssembly without its extension", "0061736d01000000"]
+    ["WebAssembly without its extension", "0061736d01000000"],
+    ["a Windows program", "4d5a90000300000004000000"]
   ])("flags %s as an executable payload", async (_, hex) => {
     const report = await compare([manifest()], [manifest(), { path: "package/tool", body: Buffer.from(hex, "hex") }]);
     expect(signalIds(report)).toContain("executable-payloads");
