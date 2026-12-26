@@ -1,7 +1,27 @@
 import { Advisory, AdvisorySidecar, AdvisoryVersionResult, BatchReport, FileChange, InspectAdvisorySidecar, InspectReport, Report, Signal, SkippedReason } from "./types.js";
 
+// C0/C1 controls, line separators, and invisible or direction-changing characters.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g;
+
+// Package text is shown as plain text: control characters appear as escapes.
+type Line = string | { rendered: string };
+
+/** Makes package text safe to print as part of one terminal line. */
+export function escapeUnsafe(value: string): string {
+  return value.replace(UNSAFE_CHARS, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+// Diffs keep their own layout: tabs, line breaks, and a carriage return that ends a line.
+function escapeDiff(value: string): string {
+  return value.replace(/[^\t\n\r]+|\r(?!\n)/g, escapeUnsafe);
+}
+
+function renderLines(lines: Line[]): string {
+  return `${lines.map((line) => (typeof line === "string" ? escapeUnsafe(line) : line.rendered)).join("\n")}\n`;
+}
+
 export function formatHuman(report: Report, includeDiffs: boolean, advisorySidecar?: AdvisorySidecar): string {
-  const lines: string[] = [];
+  const lines: Line[] = [];
   lines.push(`packsift  ${report.packageName}@${report.oldVersion} -> ${report.newVersion}`);
   lines.push("");
   lines.push("-- Flagged ------------------------------");
@@ -42,15 +62,15 @@ export function formatHuman(report: Report, includeDiffs: boolean, advisorySidec
     if (diffs.length) {
       lines.push("");
       lines.push("-- Diffs --------------------------------");
-      lines.push(diffs.join("\n"));
+      lines.push({ rendered: escapeDiff(diffs.join("\n")) });
     }
   }
 
-  return `${lines.join("\n")}\n`;
+  return renderLines(lines);
 }
 
 export function formatInspectHuman(report: InspectReport, advisorySidecar?: InspectAdvisorySidecar): string {
-  const lines: string[] = [];
+  const lines: Line[] = [];
   lines.push(`packsift inspect  ${report.packageName}@${report.version}`);
   lines.push("");
   lines.push("-- Package metadata ---------------------");
@@ -94,7 +114,7 @@ export function formatInspectHuman(report: InspectReport, advisorySidecar?: Insp
     lines.push(...formatInspectAdvisorySidecar(advisorySidecar));
   }
 
-  return `${lines.join("\n")}\n`;
+  return renderLines(lines);
 }
 
 export function formatAdvisorySidecar(sidecar: AdvisorySidecar): string[] {
@@ -118,7 +138,7 @@ export interface BatchHumanOptions {
 }
 
 export function formatBatchHuman(report: BatchReport, options: BatchHumanOptions = {}): string {
-  const lines: string[] = [];
+  const lines: Line[] = [];
   const addedEntries = report.added ?? [];
   lines.push("packsift batch");
   if (report.sources) {
@@ -140,7 +160,7 @@ export function formatBatchHuman(report: BatchReport, options: BatchHumanOptions
       }
       if (options.detail) {
         lines.push("");
-        lines.push(indentBlock(formatHuman(entry.report, options.includeDiffs ?? false, entry.advisorySidecar).trimEnd(), "    "));
+        lines.push({ rendered: indentBlock(formatHuman(entry.report, options.includeDiffs ?? false, entry.advisorySidecar).trimEnd(), "    ") });
       }
     }
   }
@@ -155,7 +175,7 @@ export function formatBatchHuman(report: BatchReport, options: BatchHumanOptions
       }
       if (options.detail) {
         lines.push("");
-        lines.push(indentBlock(formatInspectHuman(entry.report, entry.advisorySidecar).trimEnd(), "    "));
+        lines.push({ rendered: indentBlock(formatInspectHuman(entry.report, entry.advisorySidecar).trimEnd(), "    ") });
       }
     }
   }
@@ -180,7 +200,7 @@ export function formatBatchHuman(report: BatchReport, options: BatchHumanOptions
     }
   }
 
-  return `${lines.join("\n")}\n`;
+  return renderLines(lines);
 }
 
 function indentBlock(value: string, prefix: string): string {
@@ -245,6 +265,12 @@ function formatBatchAdvisoryVersion(result: AdvisoryVersionResult): string {
   return result.vulns.length === 0 ? "none" : `${result.vulns.length}`;
 }
 
+const REGISTRY_FIELD_LABELS: Record<string, string> = {
+  registryDependencies: "dependencies in registry metadata, not in the tarball package.json",
+  registryOptionalDependencies: "optionalDependencies in registry metadata, not in the tarball package.json",
+  registryPeerDependencies: "peerDependencies in registry metadata, not in the tarball package.json"
+};
+
 function formatSignal(signal: Signal): string[] {
   const lines = [`  ${signal.title}`];
   switch (signal.id) {
@@ -288,8 +314,9 @@ function formatSignal(signal: Signal): string[] {
       break;
     }
     case "new-bin": {
-      const details = signal.details as { added: Record<string, string> };
+      const details = signal.details as { added: Record<string, string>; changed?: Record<string, { old: string; new: string }> };
       for (const [name, target] of Object.entries(details.added)) lines.push(`     ${name}: ${target}`);
+      for (const [name, target] of Object.entries(details.changed ?? {})) lines.push(`     ${name}: ${target.old} -> ${target.new}`);
       break;
     }
     case "size-delta": {
@@ -303,7 +330,8 @@ function formatSignal(signal: Signal): string[] {
     case "dependency-fields": {
       const details = signal.details as Record<string, { added: { name: string; version: string }[]; removed: { name: string; version: string }[]; changed: { name: string; old: string; new: string }[]; interest: string }>;
       for (const [field, diff] of Object.entries(details)) {
-        lines.push(`     ${field}${diff.interest === "lower" ? " (lower-interest)" : ""}`);
+        const label = REGISTRY_FIELD_LABELS[field] ?? field;
+        lines.push(`     ${label}${diff.interest === "lower" ? " (lower-interest)" : ""}`);
         for (const item of diff.added) lines.push(`       + ${item.name}@${item.version}`);
         for (const item of diff.removed) lines.push(`       - ${item.name}@${item.version}`);
         for (const item of diff.changed) lines.push(`       ~ ${item.name}: ${item.old} -> ${item.new}`);

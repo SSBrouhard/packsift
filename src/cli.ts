@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { analyze } from "./analyze.js";
 import { advisorySource, buildAdvisorySidecar, buildInspectAdvisorySidecar, fetchAdvisories, isPublicOsvEndpoint } from "./advisories.js";
 import { analyzeBatch, classifyTransitions } from "./batch.js";
-import { formatBatchHuman, formatHuman, formatInspectHuman } from "./format.js";
+import { escapeUnsafe, formatBatchHuman, formatHuman, formatInspectHuman } from "./format.js";
 import { inspectPackage } from "./inspect.js";
 import { prepareLocalPackage } from "./local-pack.js";
 import { parseLockfileContent } from "./lockfile.js";
@@ -660,7 +660,7 @@ function isHelpRequest(args: string[]): boolean {
 if (isDirectRun()) {
   main().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`packsift: ${message}\n`);
+    process.stderr.write(`packsift: ${escapeUnsafe(message)}\n`);
     process.exitCode = 1;
   });
 }

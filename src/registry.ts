@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as tar from "tar";
@@ -157,12 +157,28 @@ async function downloadAndExtract(
 
 export async function extractPackageTarball(tarballPath: string, extractDir: string): Promise<void> {
   await mkdir(extractDir, { recursive: true });
+  const expected = new Set<string>();
   await tar.x({
     file: tarballPath,
     cwd: extractDir,
     strip: 1,
-    filter: (entryPath: string) => entryPath === "package" || entryPath.startsWith("package/")
+    // Extract what npm installs: every regular file, whatever the root folder is called, and no links.
+    filter: (entryPath, entry) => {
+      if (!("type" in entry)) return true;
+      if (/Link$/.test(entry.type)) return false;
+      if (/File$/.test(entry.type)) expected.add(path.posix.join(...entryPath.split("/").slice(1)));
+      return true;
+    }
   });
+
+  // tar skips an unsafe path without failing, and a file system that ignores case keeps one of two
+  // names. Either would leave a file out of the report, so stop instead.
+  const extracted = new Set<string>();
+  for (const entry of await readdir(extractDir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) extracted.add(path.relative(extractDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"));
+  }
+  const missing = [...expected].filter((file) => file !== "." && !extracted.has(file)).sort();
+  if (missing.length) throw new Error(`Tarball files could not be extracted under their own names: ${missing.map((file) => JSON.stringify(file)).join(", ")}`);
 }
 
 export function verifyBytes(version: string, bytes: Buffer, source: IntegritySource): IntegrityWarning[] {

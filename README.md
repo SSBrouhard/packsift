@@ -31,9 +31,9 @@ they mean.
 
 The human report lists bytes, hashes, file changes, metadata correlations, and
 deterministic signal matches, then stops. PackSift-authored labels avoid merge,
-review, hold, urgent, risk-score, and recommendation-style verdicts. Package
-names, file paths, registry metadata, and `--json` output still preserve source
-data exactly.
+review, hold, urgent, risk-score, and recommendation-style verdicts. The human
+report shows control, invisible, and text-direction characters from package data
+as `\u001b`-style escapes. `--json` output preserves source data exactly.
 
 The core tarball comparison is deterministic and offline after published npm
 artifacts are fetched. The `--advisories` sidecar is the explicit exception:
@@ -211,7 +211,7 @@ The local package name and version come from the packed `package.json`.
 PackSift resolves the package's `latest` dist-tag from `--registry`. A missing
 published baseline is an error, and `--against none` is not supported.
 
-Both sides use the same `package/` prefix stripping, raw-byte hashing, file
+Both sides use the same root folder stripping, raw-byte hashing, file
 diff, and signal engine as published-to-published transitions. Registry
 integrity and shasum verification applies only to the published baseline.
 Publisher and maintainer change evidence is omitted because equivalent
@@ -219,7 +219,7 @@ registry metadata does not exist for the unpublished local side. `--json`,
 `--diff`, `--registry`, and `--keep` work as in transition mode.
 
 Inspect mode fetches one npm tarball through the same registry path as
-transition mode, strips the tarball `package/` prefix, hashes raw unpacked file
+transition mode, strips the tarball root folder, hashes raw unpacked file
 bytes, and runs the deterministic signal engine with no baseline. Every file in
 the tarball is treated as added. The report includes lifecycle scripts,
 install-path network indicators, native/GYP payload evidence, `bin` entries,
@@ -256,8 +256,11 @@ modules used by the CLI, but the package does not expose a root library entry.
 
 ## Output
 
-PackSift strips the tarball `package/` prefix, hashes raw unpacked file bytes, and
-omits unchanged files from the report. Changed text files show line counts by
+PackSift strips the tarball root folder (usually `package/`, but npm accepts any
+name), skips links as npm does, hashes raw unpacked file bytes, and omits
+unchanged files from the report. A tarball file that cannot be extracted under
+its own name, such as one of two names that differ only in case on macOS, is an
+error rather than a missing line. Changed text files show line counts by
 default; `--diff` adds unified diffs. Binary, non-text, or large changed files
 show size-only changes.
 
@@ -286,22 +289,27 @@ comparison.
 
 Signals are deterministic tripwires:
 
-- Lifecycle script changes for `preinstall`, `install`, `postinstall`,
-  `prepare`, and `prepublishOnly`.
+- Lifecycle scripts added, changed, or removed: `preinstall`, `install`,
+  `postinstall`, `prepare`, and `prepublishOnly`.
 - Maintainer or publisher changes from npm registry metadata.
-- Added or changed native executable payloads, including `.node`, `.wasm`, ELF,
-  Mach-O, and Windows PE files.
+- Added or changed native executable payloads, including `.node`, WebAssembly,
+  ELF, Mach-O (single or universal), and Windows PE files.
 - New or newly minified JavaScript or TypeScript source by line-length
-  heuristic.
+  heuristic, including one line over 2 KB in an otherwise ordinary file.
 - Added or changed `binding.gyp`, `*.gyp`, or `*.gypi` files, with GYP
   command substitutions, interpreter build commands, and native source presence.
 - Install-path network-capable code found in lifecycle commands or local GYP
   command-substitution/build-command targets, plus one-hop local
-  `require`/`import` references.
-- New `bin` entries.
+  `require`/`import`/`export ... from` references. References resolve as in
+  Node: a file, a name plus `.js`, `.json` or `.node`, then a folder's package
+  main or index. `.cjs` and `.mjs` are guessed only when that finds nothing.
+  This is a text scan and a heuristic: it does not run code, so computed paths,
+  interpreter options, and references more than one hop away are not followed.
+- New `bin` entries, and existing ones that point at another file.
 - Unpacked size growth over 2x or over 1 MB.
 - Dependency-field changes in `dependencies`, `optionalDependencies`,
-  `peerDependencies`, and `devDependencies`.
+  `peerDependencies`, and `devDependencies`, plus dependencies that only the
+  registry metadata declares, because npm resolves the tree from that metadata.
 - Package license field changes and changed license files.
 
 ## Scope

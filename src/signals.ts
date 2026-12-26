@@ -1,11 +1,10 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { FileChange, FileInfo, JsonValue, Maintainer, PackageManifest, Signal, SizeDelta } from "./types.js";
-import { fileExists, readText } from "./files.js";
-import { looksTextualBytes } from "./diff.js";
+import { fileExists, parsePackageJson, readText } from "./files.js";
 
 const LIFECYCLE_SCRIPTS = ["preinstall", "install", "postinstall", "prepare", "prepublishOnly"];
-const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns"];
+const NETWORK_TERMS = ["http", "https", "net", "fetch", "child_process", "dns", "tls", "dgram", "curl", "wget"];
 const SOURCE_EXTENSIONS = new Set([".js", ".ts", ".mjs", ".cjs"]);
 const NATIVE_SOURCE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh"]);
 const BUILD_INTERPRETERS = ["node", "python", "python3", "sh", "bash"];
@@ -37,7 +36,7 @@ export async function computeSignals(input: SignalInput): Promise<Signal[]> {
     await installPathNetworkCode(input.newRoot, input.newManifest, input.entries),
     newBinEntries(input.oldManifest, input.newManifest),
     sizeDeltaSignal(input.sizeDelta),
-    dependencyFields(input.oldManifest, input.newManifest),
+    dependencyFields(input),
     licenseSignal(input.oldManifest, input.newManifest, input.entries)
   ];
   return signals.filter((signal): signal is Signal => Boolean(signal));
@@ -46,11 +45,9 @@ export async function computeSignals(input: SignalInput): Promise<Signal[]> {
 function lifecycleScripts(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
   const details: Record<string, { old: string | null; new: string | null }> = {};
   for (const name of LIFECYCLE_SCRIPTS) {
-    const oldValue = oldManifest.scripts?.[name];
-    const newValue = newManifest.scripts?.[name];
-    if (newValue !== undefined && oldValue !== newValue) {
-      details[name] = { old: oldValue ?? null, new: newValue };
-    }
+    const oldValue = oldManifest.scripts?.[name] ?? null;
+    const newValue = newManifest.scripts?.[name] ?? null;
+    if (oldValue !== newValue) details[name] = { old: oldValue, new: newValue };
   }
   return Object.keys(details).length
     ? { id: "lifecycle-scripts", title: "Lifecycle scripts", details }
@@ -155,15 +152,13 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
   for (const [name, command] of scripts) {
     const terms = matchingTerms(command);
     if (terms.length) hits.push({ source: `script:${name}`, terms });
-    for (const ref of directFileRefs(command)) {
-      if (await fileExists(newRoot, ref)) referencedFiles.set(ref, ref);
-    }
+    for (const file of await resolveLocalFiles(newRoot, directFileRefs(command))) referencedFiles.set(file, file);
   }
 
   for (const entry of changedGypEntries(entries)) {
     const text = await readText(newRoot, entry.path);
-    for (const ref of gypLocalFileRefs(text)) {
-      if ((await fileExists(newRoot, ref)) && !referencedFiles.has(ref)) referencedFiles.set(ref, `${entry.path} -> ${ref}`);
+    for (const file of await resolveLocalFiles(newRoot, gypLocalFileRefs(text))) {
+      if (!referencedFiles.has(file)) referencedFiles.set(file, `${entry.path} -> ${file}`);
     }
   }
 
@@ -171,12 +166,9 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
     const text = await readText(newRoot, ref);
     const terms = matchingTerms(text);
     if (terms.length) hits.push({ source, terms });
-    for (const imported of directImportRefs(text, ref)) {
-      if (await fileExists(newRoot, imported)) {
-        const importedText = await readText(newRoot, imported);
-        const importedTerms = matchingTerms(importedText);
-        if (importedTerms.length) hits.push({ source: imported === source ? source : `${source} -> ${imported}`, terms: importedTerms });
-      }
+    for (const imported of await resolveLocalFiles(newRoot, directImportRefs(text, ref))) {
+      const importedTerms = matchingTerms(await readText(newRoot, imported));
+      if (importedTerms.length) hits.push({ source: imported === source ? source : `${source} -> ${imported}`, terms: importedTerms });
     }
   }
 
@@ -192,17 +184,26 @@ async function installPathNetworkCode(newRoot: string, manifest: PackageManifest
 function newBinEntries(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
   const oldBin = normalizeBin(oldManifest.bin, oldManifest.name);
   const newBin = normalizeBin(newManifest.bin, newManifest.name);
-  const added = Object.keys(newBin).filter((key) => !(key in oldBin)).sort();
-  return added.length
-    ? { id: "new-bin", title: "New bin entries", details: { added: Object.fromEntries(added.map((key) => [key, newBin[key]])) } }
-    : undefined;
+  const added = Object.keys(newBin).filter((key) => !Object.hasOwn(oldBin, key)).sort();
+  const changed = Object.keys(newBin)
+    .filter((key) => Object.hasOwn(oldBin, key) && path.posix.normalize(oldBin[key]) !== path.posix.normalize(newBin[key]))
+    .sort();
+  if (!added.length && !changed.length) return undefined;
+  return {
+    id: "new-bin",
+    title: changed.length ? "New or changed bin entries" : "New bin entries",
+    details: {
+      added: Object.fromEntries(added.map((key) => [key, newBin[key]])),
+      ...(changed.length ? { changed: Object.fromEntries(changed.map((key) => [key, { old: oldBin[key], new: newBin[key] }])) } : {})
+    }
+  };
 }
 
 function sizeDeltaSignal(sizeDelta: SizeDelta): Signal | undefined {
   return sizeDelta.fired ? { id: "size-delta", title: "Size delta", details: sizeDelta as unknown as JsonValue } : undefined;
 }
 
-function dependencyFields(oldManifest: PackageManifest, newManifest: PackageManifest): Signal | undefined {
+function dependencyFields({ oldManifest, newManifest, oldRegistryManifest, newRegistryManifest }: SignalInput): Signal | undefined {
   const fields = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
   const details: Record<string, JsonValue> = {};
   for (const field of fields) {
@@ -210,6 +211,19 @@ function dependencyFields(oldManifest: PackageManifest, newManifest: PackageMani
     if (diff.added.length || diff.removed.length || diff.changed.length) {
       details[field] = { ...diff, interest: field === "devDependencies" ? "lower" : "normal" };
     }
+  }
+
+  // npm resolves the tree from registry metadata, so a dependency declared only there is installed too.
+  const packaged = (name: string) => [newManifest.dependencies, newManifest.optionalDependencies, newManifest.peerDependencies].map((record) => record?.[name]);
+  for (const [field, key] of [
+    ["dependencies", "registryDependencies"],
+    ["optionalDependencies", "registryOptionalDependencies"],
+    ["peerDependencies", "registryPeerDependencies"]
+  ] as const) {
+    const diff = diffRecord(oldRegistryManifest[field] ?? {}, newRegistryManifest[field] ?? {});
+    const added = diff.added.filter((item) => !packaged(item.name).includes(item.version));
+    const changed = diff.changed.filter((item) => !packaged(item.name).includes(item.new));
+    if (added.length || changed.length) details[key] = { added, removed: [], changed, interest: "normal" };
   }
   return Object.keys(details).length
     ? { id: "dependency-fields", title: "Dependency-field changes", details }
@@ -249,17 +263,21 @@ async function hasNativeMagic(root: string, relative: string): Promise<boolean> 
     hex4 === "feedfacf" ||
     hex4 === "cefaedfe" ||
     hex4 === "cffaedfe" ||
+    hex4 === "cafebabe" || // universal Mach-O, also Java class files
+    hex4 === "cafebabf" ||
+    hex4 === "0061736d" || // WebAssembly
     hex2 === "4d5a"
   );
 }
 
 function looksMinified(bytes: Buffer): boolean {
-  if (!looksTextualBytes(bytes) || bytes.length < 2048) return false;
+  if (bytes.length < 2048) return false;
+  // Node runs source that contains NUL bytes, so binary-looking source is still measured.
   const text = bytes.toString("utf8");
   const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
   if (lines.length === 0) return false;
   const average = lines.reduce((sum, line) => sum + line.length, 0) / lines.length;
-  return average > 500 || (lines.length <= 2 && bytes.length > 2048);
+  return average > 500 || lines.some((line) => line.length > 2048);
 }
 
 function matchingTerms(text: string): string[] {
@@ -374,19 +392,33 @@ function gypLocalFileRefs(text: string): string[] {
   return [...refs].sort();
 }
 
+// A quoted file name: after an interpreter, or a ./ path that is a word of its own. A `-c` string is a command, not a name.
+// Shell syntax between the quotes means they only happen to enclose it, so that text stays in the search.
+const QUOTED_FILE = new RegExp(
+  String.raw`(?:(?<=\b(?:${BUILD_INTERPRETERS.join("|")})\s+)|(?<=^|[\s;&|=])(?=\\?["']\.\.?/)(?<!\s[-/]\w*c\s+))\\?(["'])((?:(?!\\?\1)[^;&|$<>\n\x60])+)\\?\1`,
+  "g"
+);
+
 function directFileRefs(command: string): string[] {
   const refs = new Set<string>();
+  const add = (name: string) => {
+    const ref = normalizeLocalRef(name);
+    if (ref) refs.add(ref);
+  };
+  // Once found it becomes "-", which is never a file, so that the patterns for unquoted names cannot match its first word.
+  const rest = command.replace(QUOTED_FILE, (_match, _quote, name: string) => {
+    add(name);
+    return "-";
+  });
   const patterns = [
     new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+([^\s;&|]+)`, "g"),
-    /\brequire\(["']([^"']+)["']\)/g,
-    /\b((?:\.\/|\.\.\/)[^\s;&|]+)/g
+    new RegExp(String.raw`\b(?:${BUILD_INTERPRETERS.join("|")})\s+\\?["']([^"'\\]+)\\?["']`, "g"),
+    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /(?:^|[\s;&|"'(=])(\.\.?\/[^\s;&|"')]+)/g,
+    /["'](\.\.?\/[^"'\\]+)\\?["']/g
   ];
   for (const pattern of patterns) {
-    for (const match of command.matchAll(pattern)) {
-      for (const ref of normalizeLocalRefs(match[1])) {
-        refs.add(ref);
-      }
-    }
+    for (const match of rest.matchAll(pattern)) add(match[1]);
   }
   return [...refs];
 }
@@ -394,28 +426,66 @@ function directFileRefs(command: string): string[] {
 function directImportRefs(text: string, fromFile: string): string[] {
   const refs = new Set<string>();
   const patterns = [
-    /\brequire\(["']([^"']+)["']\)/g,
-    /\bimport\s+(?:[^"']+\s+from\s+)?["']([^"']+)["']/g
+    /\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/g,
+    // Covers `import x from`, `export x from` and bare imports in linear time.
+    /\b(?:from|import)\s*["']([^"']+)["']/g
   ];
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
       if (!match[1].startsWith(".")) continue;
       const base = path.posix.dirname(fromFile);
-      for (const normalized of normalizeLocalRefs(path.posix.join(base, match[1]))) {
-        refs.add(normalized);
-      }
+      // A reference that ends in a dot segment names a folder, never a file beside it.
+      const normalized = normalizeLocalRef(path.posix.join(base, match[1], /(?:^|\/)\.\.?$/.test(match[1]) ? "/" : ""));
+      if (normalized) refs.add(normalized);
     }
   }
   return [...refs];
 }
 
-function normalizeLocalRefs(ref: string): string[] {
-  const cleaned = path.posix.normalize(ref.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/")).replace(/^\.\//, "");
-  if (!cleaned || cleaned.startsWith("-") || cleaned.includes("://")) return [];
-  if (cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("/")) return [];
-  if (path.posix.extname(cleaned)) return [cleaned];
-  const candidates = [cleaned, `${cleaned}.js`, `${cleaned}.cjs`, `${cleaned}.mjs`];
-  return candidates;
+/** A reference as a path inside the package, or undefined when it is an option, a URL, or outside the package. */
+function normalizeLocalRef(ref: string): string | undefined {
+  const cleaned = path.posix.normalize(ref.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/")).replace(/^\.\/(?=.)/, "");
+  if (!cleaned || cleaned.startsWith("-") || cleaned.includes("://")) return undefined;
+  if (cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("/")) return undefined;
+  return cleaned;
+}
+
+async function resolveLocalFiles(root: string, refs: string[]): Promise<string[]> {
+  const files = await Promise.all(refs.map((ref) => resolveLocalFile(root, ref)));
+  return [...new Set(files.filter((file) => file !== undefined))];
+}
+
+/** The one file Node would load for a reference. Only when there is none, a guess at names Node needs spelled out. */
+async function resolveLocalFile(root: string, ref: string): Promise<string | undefined> {
+  const folder = path.posix.join(ref, "/");
+  // As in Node, a main leads to a file or an index, never to another package.json, so this cannot loop.
+  const main = await folderMain(root, folder);
+  const names = [...(ref === folder || ref === "." ? [] : [ref]), ...(main ? [main] : [])];
+  const lookup = (extensions: string[]) =>
+    firstFile(root, [
+      ...names.flatMap((name) => ["", ...extensions].map((extension) => `${name}${extension}`)),
+      ...[...(main ? [main] : []), folder].flatMap((name) => extensions.map((extension) => path.posix.join(name, `index${extension}`)))
+    ]);
+  return (await lookup([".js", ".json", ".node"])) ?? lookup([".cjs", ".mjs"]);
+}
+
+async function firstFile(root: string, candidates: string[]): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    if (await fileExists(root, candidate)) return candidate;
+  }
+  return undefined;
+}
+
+async function folderMain(root: string, folder: string): Promise<string | undefined> {
+  const file = path.posix.join(folder, "package.json");
+  if (!(await fileExists(root, file))) return undefined;
+  try {
+    const { main } = parsePackageJson(await readText(root, file)) as { main?: unknown };
+    // Node ignores a trailing slash here, so `lib/` can mean lib.js.
+    return typeof main === "string" && main ? normalizeLocalRef(path.posix.join(folder, main))?.replace(/\/$/, "") : undefined;
+  } catch {
+    return undefined; // Node cannot load a folder with a broken package.json either; its index is still worth a look.
+  }
 }
 
 function startsWithBuildInterpreter(command: string): boolean {
@@ -437,21 +507,22 @@ function compareStrings(a: string, b: string): number {
 
 function normalizeBin(bin: PackageManifest["bin"], packageName?: string): Record<string, string> {
   if (!bin) return {};
-  if (typeof bin === "string") return { [packageName ?? ""]: bin };
+  // npm links a string bin under the package name without its scope.
+  if (typeof bin === "string") return { [(packageName ?? "").replace(/^@[^/]*\//, "")]: bin };
   return bin;
 }
 
 function diffRecord(oldValues: Record<string, string>, newValues: Record<string, string>) {
   const added = Object.keys(newValues)
-    .filter((key) => !(key in oldValues))
+    .filter((key) => !Object.hasOwn(oldValues, key))
     .sort()
     .map((name) => ({ name, version: newValues[name] }));
   const removed = Object.keys(oldValues)
-    .filter((key) => !(key in newValues))
+    .filter((key) => !Object.hasOwn(newValues, key))
     .sort()
     .map((name) => ({ name, version: oldValues[name] }));
   const changed = Object.keys(newValues)
-    .filter((key) => key in oldValues && oldValues[key] !== newValues[key])
+    .filter((key) => Object.hasOwn(oldValues, key) && oldValues[key] !== newValues[key])
     .sort()
     .map((name) => ({ name, old: oldValues[name], new: newValues[name] }));
   return { added, removed, changed };
